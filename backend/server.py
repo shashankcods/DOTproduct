@@ -9,7 +9,7 @@ from pydantic import BaseModel
 BACKEND_DIR = Path(__file__).resolve().parent
 os.chdir(BACKEND_DIR)
 
-from start import DecoderOnlyTranformer, generate, tokenizer, vocab_size, block_size, device
+from start import DecoderOnlyTranformer, generate, vocab_size, block_size, device
 
 app = FastAPI()
 
@@ -20,6 +20,8 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174"
     ],
     allow_credentials=False,
     allow_methods=["*"],
