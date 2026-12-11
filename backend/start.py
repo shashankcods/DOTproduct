@@ -8,12 +8,16 @@ from tokenizers import ByteLevelBPETokenizer
 
 print("CUDA available:", torch.cuda.is_available())
 
-if torch.cuda.is_available():
-    print(torch.cuda.get_device_name(0))
-else:
-    print("Running on CPU")
+# GPU only: on CPU, training is ~5x slower (days instead of about a day) and replies take seconds
+if not torch.cuda.is_available():
+    raise SystemExit(
+        "No CUDA GPU found. This model needs an NVIDIA GPU with a CUDA-enabled PyTorch build "
+        "(check with: python -c \"import torch; print(torch.cuda.is_available())\")."
+    )
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+print(torch.cuda.get_device_name(0))
+
+device = torch.device("cuda")
 print("Using device:", str(device).upper())
 
 # chars = sorted(list(set(text)))
@@ -73,8 +77,10 @@ class PositionEncoding(nn.Module):
         div_term = 1/torch.tensor(100000.0)**(embedding_index/d_model)
 
         # position encoding equations (from "Attention is all you need")
-        # PE(pos, 2i)   = sin(pos / 10000^(2i/d_model))
-        # PE(pos, 2i+1) = cos(pos / 10000^(2i/d_model))
+        # PE(pos, 2i)   = sin(pos / base^(2i/d_model))
+        # PE(pos, 2i+1) = cos(pos / base^(2i/d_model))
+        # the paper uses base = 10000; this model was trained with base = 100000, so keep it
+        # unchanged or the saved weights in model_weights.pth will no longer match
         
         pe[:, 0::2] = torch.sin(position * div_term) # every alt column has sin values, starting with the 1st
         pe[:, 1::2] = torch.cos(position * div_term) # the same but w cos and from 2nd
@@ -229,20 +235,38 @@ def generate(model, prompt, max_new_tokens=80):
 
     generated = []
 
+    import time
+
     with torch.no_grad():
-        for _ in range(max_new_tokens):
+        for step in range(max_new_tokens):
 
             model_input = model_input[:, -block_size:]
 
+            # ==========================
+            # Forward Pass Timing
+            # ==========================
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+
             predictions = model(model_input)
+
+            torch.cuda.synchronize()
+            t1 = time.perf_counter()
 
             logits = predictions[0, -1]
 
+            # ==========================
+            # Sampling Timing
+            # ==========================
             repetition_penalty = 1.25
             recent_tokens = generated[-40:]
 
+            # dividing a negative logit would push it toward zero (more likely), so multiply those instead
             for token in set(recent_tokens):
-                logits[token] /= repetition_penalty
+                if logits[token] > 0:
+                    logits[token] /= repetition_penalty
+                else:
+                    logits[token] *= repetition_penalty
 
             temperature = 1.05
             logits = logits / temperature
@@ -286,14 +310,24 @@ def generate(model, prompt, max_new_tokens=80):
 
             generated.append(next_id.item())
 
+            torch.cuda.synchronize()
+            t2 = time.perf_counter()
+
+            print(
+                f"Token {step+1:02d} | "
+                f"Seq Len: {model_input.shape[1]} | "
+                f"Forward: {(t1-t0)*1000:.2f} ms | "
+                f"Sampling: {(t2-t1)*1000:.2f} ms | "
+                f"Total: {(t2-t0)*1000:.2f} ms"
+            )
+
             decoded_so_far = tokenizer.decode(generated)
 
             if "\nuser:" in decoded_so_far and len(generated) > min_tokens:
                 break
 
             if "<end_convo>" in decoded_so_far and len(generated) > min_tokens:
-                break
-            
+                break  
 
     decoded = tokenizer.decode(generated)
 
